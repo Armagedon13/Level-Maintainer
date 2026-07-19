@@ -53,13 +53,123 @@ local function formatNumber(num)
   return table.concat(parts, "_")
 end
 
--- Function to get or cache a specific craftable item
-local function getCraftableForItem(itemName)
+local function safeCall(fn, ...)
+  if type(fn) ~= "function" then
+    return nil
+  end
+
+  local ok, result = pcall(fn, ...)
+  if ok then
+    return result
+  end
+
+  return nil
+end
+
+-- Helper function to detect if an item is a fluid drop or a native fluid config entry.
+local function isFluidTarget(name, data)
+  if data and (data.fluid_tag or data.fluid_name or data.type == "fluid") then
+    return true
+  end
+
+  local lowerName = tostring(name):lower()
+  return lowerName:find("^drop of ") or lowerName:find("^molten ")
+end
+
+-- Helper function to extract fluid registry name from a display name.
+local function extractFluidName(name, data)
+  if data then
+    if data.fluid_tag then return data.fluid_tag end
+    if data.fluid_name then return data.fluid_name end
+    if data.name and data.type == "fluid" then return data.name end
+  end
+
+  local cleaned = tostring(name)
+  cleaned = cleaned:gsub("^[Dd]rop [Oo]f ", "")
+  cleaned = cleaned:lower():gsub("%s+", "."):gsub("_", ".")
+  return cleaned
+end
+
+local function getFluidLabel(name)
+  local label = tostring(name):gsub("^[Dd]rop [Oo]f ", "")
+  return label
+end
+
+local function addUnique(list, value)
+  if value == nil or value == "" then return end
+  for _, existing in ipairs(list) do
+    if existing == value then return end
+  end
+  table.insert(list, value)
+end
+
+local function getCraftableFilters(name, data)
+  local filters = {}
+  if isFluidTarget(name, data) then
+    local label = getFluidLabel(name)
+    -- This path scans the craftables list. Prefer the direct getCraftable()
+    -- lookup above; for legacy label-only entries, try display labels only.
+    addUnique(filters, {label = name})
+    if label ~= name then
+      addUnique(filters, {label = label})
+    end
+  else
+    addUnique(filters, {label = name})
+  end
+  return filters
+end
+
+local function getDirectCraftableForTarget(name, data)
+  if type(ME.getCraftable) ~= "function" then
+    return nil
+  end
+
+  local detail = nil
+  local stackTypes = nil
+
+  if isFluidTarget(name, data) then
+    detail = {
+      name = extractFluidName(name, data),
+      amount = 1,
+      size = 1
+    }
+    stackTypes = {"fluid"}
+  elseif data and data.item_id then
+    detail = {
+      name = data.item_id,
+      damage = tonumber(data.item_meta) or 0,
+      size = 1
+    }
+    stackTypes = {"item"}
+  else
+    return nil
+  end
+
+  for _, stackType in ipairs(stackTypes) do
+    local craftable = safeCall(ME.getCraftable, detail, stackType)
+    if craftable then
+      return craftable
+    end
+  end
+
+  return nil
+end
+
+-- Function to get or cache a specific craftable item/fluid.
+local function getCraftableForTarget(name, data)
   local currentTime = os.time()
+  local cacheKey = name
+  if data and (data.fluid_tag or data.fluid_name or data.item_id) then
+    cacheKey = name .. ":" .. tostring(data.fluid_tag or data.fluid_name or data.item_id)
+  end
   
   -- Check if we have a cached version of this specific item and it's still valid
-  if itemCache[itemName] and currentTime - cacheTimestamp < CACHE_DURATION then
-    return itemCache[itemName]
+  local cached = itemCache[cacheKey]
+  if cached ~= nil and currentTime - cacheTimestamp < CACHE_DURATION then
+    if cached == false then
+      return nil
+    end
+    return cached
   end
   
   -- If cache is too old, clear it completely to save memory
@@ -67,34 +177,55 @@ local function getCraftableForItem(itemName)
     itemCache = {}
     cacheTimestamp = currentTime
   end
-  
-  -- Look for this specific item in craftables
-  local craftables = ME.getCraftables({label = itemName})
-  if craftables and #craftables >= 1 then
-    itemCache[itemName] = craftables[1] -- Cache only this one item
-    return craftables[1]
+
+  local directCraftable = getDirectCraftableForTarget(name, data)
+  if directCraftable then
+    itemCache[cacheKey] = directCraftable
+    return directCraftable
   end
   
-  itemCache[itemName] = nil -- Cache that it's not craftable
+  -- Look for this specific item/fluid in craftables. GTNH 2.9 native fluids
+  -- expose fluid fields (name/label) instead of ae2fc:fluid_drop item stacks.
+  for _, filter in ipairs(getCraftableFilters(name, data)) do
+    local craftables = safeCall(ME.getCraftables, filter)
+    if craftables and #craftables >= 1 then
+      itemCache[cacheKey] = craftables[1] -- Cache only this one target
+      return craftables[1]
+    end
+  end
+  
+  itemCache[cacheKey] = false -- Cache negative lookups as well as hits.
   return nil
 end
 
--- Helper function to detect if an item is a fluid drop
-local function isFluidDrop(name)
-  local lowerName = name:lower()
-  return lowerName:find("^drop of ") or lowerName:find("^molten ")
+local function getNativeFluidStock(name, data)
+  local fluidName = extractFluidName(name, data)
+  local fluidInSystem = safeCall(ME.getFluidInNetwork, {name = fluidName})
+  if not fluidInSystem then
+    fluidInSystem = safeCall(ME.getFluidInNetwork, fluidName)
+  end
+
+  if fluidInSystem then
+    return fluidInSystem.size or fluidInSystem.amount or 0
+  end
+
+  return nil
 end
 
--- Helper function to extract fluid name from drop name
-local function extractFluidName(dropName)
-  local cleaned = dropName:gsub("^[Dd]rop [Oo]f ", ""):gsub("^[Mm]olten ", "")
-  -- Convert to fluid tag format (e.g., "Molten SpaceTime" -> "molten.spacetime")
-  return cleaned:lower():gsub(" ", ".")
+local function getLegacyFluidDropStock(name, data)
+  local fluidName = extractFluidName(name, data)
+  local fluidTag = '{Fluid:' .. fluidName .. '}'
+  local itemInSystem = safeCall(ME.getItemInNetwork, "ae2fc:fluid_drop", 0, fluidTag)
+  if itemInSystem then
+    return itemInSystem.size or 0
+  end
+
+  return nil
 end
 
 -- Returns: success:boolean, message:string
 function AE2.requestItem(name, data, threshold, count)
-  local craftable = getCraftableForItem(name)
+  local craftable = getCraftableForTarget(name, data)
   if not craftable then
     return false, "is not craftable!"
   end
@@ -104,23 +235,11 @@ function AE2.requestItem(name, data, threshold, count)
     local currentStock = 0
     local itemInSystem = nil
     
-    -- Detect if this is a fluid drop
-    local isFluid = isFluidDrop(name)
+    -- Detect if this is a native fluid or legacy AE2FC fluid drop
+    local isFluid = isFluidTarget(name, data)
     
     if isFluid then
-      local fluidName = extractFluidName(name)
-      
-      if data and data.fluid_tag then
-        local fluidTag = '{Fluid:' .. data.fluid_tag .. '}'
-        itemInSystem = ME.getItemInNetwork("ae2fc:fluid_drop", 0, fluidTag)
-      else
-        local fluidTag = '{Fluid:' .. fluidName .. '}'
-        itemInSystem = ME.getItemInNetwork("ae2fc:fluid_drop", 0, fluidTag)
-      end
-      
-      if itemInSystem then
-        currentStock = itemInSystem.size or 0
-      end
+      currentStock = getNativeFluidStock(name, data) or getLegacyFluidDropStock(name, data) or 0
     else
       local item = craftable.getItemStack()
       
@@ -175,14 +294,32 @@ function AE2.requestItem(name, data, threshold, count)
   return false, "is not craftable!"
 end
 
-function AE2.checkIfCrafting()
+function AE2.getCpuAndCraftingStatus()
+  local cpus = {}
   local items = {}
   for _, cpu in pairs(ME.getCpus()) do
-    local final = cpu.cpu.finalOutput()
+    local status = {}
+    status.name = cpu.cpu.name and cpu.cpu.name() or "CPU"
+    status.isBusy = cpu.cpu.isBusy and cpu.cpu.isBusy() or false
+    local final = cpu.cpu.finalOutput and cpu.cpu.finalOutput()
+    status.craftingLabel = final and final.label or nil
+    table.insert(cpus, status)
+
     if final then
-      items[final.label] = true
+      if final.label then
+        items[final.label] = true
+        items["drop of " .. final.label] = true
+      end
+      if final.name then
+        items[final.name] = true
+      end
     end
   end
+  return cpus, items
+end
+
+function AE2.checkIfCrafting()
+  local _, items = AE2.getCpuAndCraftingStatus()
   return items
 end
 

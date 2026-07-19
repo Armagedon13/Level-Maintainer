@@ -13,6 +13,7 @@ local filterChestSide = cfg.filterChestSide or nil
 local showTime = cfg.showTime
 
 local cpuStatusCache = {}
+local itemsCraftingCache = {}
 local cpuStatusCacheTime = 0
 local CPU_CACHE_DURATION = 2
 
@@ -120,31 +121,33 @@ local function getPausedItems()
   return pausedItems
 end
 
--- OPTIMIZACIÓN: Función para obtener CPU status con caché
-local function getCpuStatusCached()
+-- Both CPU state and active crafting outputs come from the same ME.getCpus()
+-- snapshot. Keeping them together avoids a second network call each cycle.
+local function getCraftingStatusCached()
   local currentTime = os.time()
   
   if currentTime - cpuStatusCacheTime >= CPU_CACHE_DURATION then
-    cpuStatusCache = ae2.getCpuStatus and ae2.getCpuStatus() or {}
+    if ae2.getCpuAndCraftingStatus then
+      cpuStatusCache, itemsCraftingCache = ae2.getCpuAndCraftingStatus()
+    else
+      cpuStatusCache = ae2.getCpuStatus and ae2.getCpuStatus() or {}
+      itemsCraftingCache = ae2.checkIfCrafting()
+    end
     cpuStatusCacheTime = currentTime
   end
   
-  return cpuStatusCache
+  return cpuStatusCache, itemsCraftingCache
 end
 
--- OPTIMIZACIÓN: Pre-calcular itemsCrafting una sola vez por ciclo
-local itemsCraftingCache = {}
-local itemsCraftingCacheTime = 0
+local function isConfiguredItem(name)
+  if not name then return false end
+  return items[name] or items["drop of " .. name] or false
+end
 
-local function getItemsCraftingCached()
-  local currentTime = os.time()
-  
-  if currentTime - itemsCraftingCacheTime >= CPU_CACHE_DURATION then
-    itemsCraftingCache = ae2.checkIfCrafting()
-    itemsCraftingCacheTime = currentTime
-  end
-  
-  return itemsCraftingCache
+local function isPausedItem(pausedItems, name)
+  if not name then return false end
+  local withoutDrop = name:gsub("^[Dd]rop [Oo]f ", "")
+  return pausedItems[name] or pausedItems["drop of " .. name] or pausedItems[withoutDrop] or false
 end
 
 while true do
@@ -161,17 +164,15 @@ while true do
     logInfo("Filter chest active - " .. tostring(count) .. " items paused")
   end
 
-  local itemsCrafting = getItemsCraftingCached()
+  local cpus, itemsCrafting = getCraftingStatusCached()
 
   -- Allow Crafting of low priority items only if all CPUs are either idle or crafting other stocked items
   local allowLow = true
 
-  local cpus = getCpuStatusCached()
-  
   for _, cpu in ipairs(cpus) do
     if cpu.isBusy then
       local crafting = cpu.craftingLabel
-      if crafting and not items[crafting] then
+      if crafting and not isConfiguredItem(crafting) then
         allowLow = false
         break
       end
@@ -194,7 +195,7 @@ while true do
     local item = itemData.name
     local cfgItem = itemData.config
     
-    if pausedItems[item] then
+    if isPausedItem(pausedItems, item) then
       logInfoColoredAfterColon(item .. ": paused by filter chest", 0x808080)
     elseif itemsCrafting[item] then
       logInfoColoredAfterColon(item .. ": is already being crafted, skipping...", 0x00FF00)
@@ -229,7 +230,7 @@ while true do
       local item = itemData.name
       local cfgItem = itemData.config
       
-      if pausedItems[item] then
+      if isPausedItem(pausedItems, item) then
         logInfoColoredAfterColon(item .. ": paused by filter chest", 0x808080)
       elseif itemsCrafting[item] then
         logInfoColoredAfterColon(item .. ": is already being crafted, skipping...", 0x00FF00)

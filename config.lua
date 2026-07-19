@@ -7,9 +7,10 @@ local cfg = {}
 
 -- OLD FORMAT (for backward compatibility):
 -- ["item_name"] = {{item_id, item_meta},threshold, batchsize} -- keep in mind that no threshold has a better performance!
--- ["fluid_name"] = {{fluid_tag item},threshold, batchsize}}  -- keep in mind that no threshold has a better performance!
+-- ["fluid_name"] = {{fluid_tag = "fluid.registry.name"},threshold, batchsize} -- GTNH 2.9 native fluid, batchsize in fluid amount
+-- Keeping item_id/fluid_tag lets GTNH 2.9 use ME.getCraftable() directly instead of scanning ME.getCraftables().
 -- ["Osmium Dust"] = {{ item_id = "gregtech:gt.metaitem.01", item_meta = "2083"}, nil, 64}, -- without threshold, batch_size=64
--- ["drop of Molten SpaceTime"] = {{ fluid_tag = "molten.spacetime"}, 1000, 64} -- with threshold, batch_size=64
+-- ["Molten SpaceTime"] = {{ fluid_tag = "molten.spacetime"}, 1000, 1000} -- native fluid, threshold/batch_size in fluid amount
 
 cfg["items"] = {
 

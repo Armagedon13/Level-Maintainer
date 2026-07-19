@@ -9,7 +9,7 @@ local shrcPath = "/home/.shrc"
 -- Default values
 local ITEM_BATCH_SIZE = 64
 local ITEM_THRESHOLD = 128
-local FLUID_BATCH_SIZE = 1
+local FLUID_BATCH_SIZE = 1000
 local FLUID_THRESHOLD = 1000
 
 -- Function to automatically detect the chest, ignoring Computer Cases
@@ -151,6 +151,28 @@ local function serializeTable(tbl)
     return str
 end
 
+local function normalizeFluidName(name)
+    if not name then return nil end
+    return tostring(name)
+        :gsub("^[Dd]rop [Oo]f ", "")
+        :lower()
+        :gsub("%s+", ".")
+        :gsub("_", ".")
+end
+
+local function getFluidFromStack(stack, itemName)
+    local fluid = stack.fluidDrop or stack.fluidPacket or stack.fluid
+    if type(fluid) == "table" then
+        return fluid.name or normalizeFluidName(fluid.label)
+    end
+
+    if itemName and itemName:lower():find("^drop of ") then
+        return normalizeFluidName(itemName)
+    end
+
+    return nil
+end
+
 -- Scan chest contents
 local function scanChest(chestSide, existingItems)
     if not component.isAvailable("inventory_controller") then
@@ -196,17 +218,11 @@ local function scanChest(chestSide, existingItems)
                 local fluid_name = nil
                 local priority = "high"
 
-                -- Check if it is a fluid drop (GTNH/AE2FC)
-                if string.find(item_name:lower(), "drop") then
+                -- Check if it is a fluid stack/drop/packet (GTNH 2.9 native fluids or legacy AE2FC)
+                fluid_name = getFluidFromStack(stack, item_name)
+                if fluid_name then
                     threshold = FLUID_THRESHOLD
                     batch_size = FLUID_BATCH_SIZE
-                    
-                    if stack.fluidDrop and stack.fluidDrop.name then
-                        fluid_name = stack.fluidDrop.name
-                    else
-                        -- Fallback extraction
-                        fluid_name = item_name:lower():gsub("drop of ", ""):gsub(" ", "_")
-                    end
                 end
 
                 print("\nNew item found: " .. item_name)
