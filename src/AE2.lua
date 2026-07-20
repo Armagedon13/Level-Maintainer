@@ -54,7 +54,9 @@ local function formatNumber(num)
 end
 
 local function safeCall(fn, ...)
-  if type(fn) ~= "function" then
+  -- OpenComputers exposes component callbacks as callable userdata, not Lua
+  -- functions. pcall() supports them; a type(fn) == "function" guard does not.
+  if fn == nil then
     return nil
   end
 
