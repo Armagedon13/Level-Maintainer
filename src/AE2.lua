@@ -243,7 +243,9 @@ function AE2.requestItem(name, data, threshold, count)
     if isFluid then
       currentStock = getNativeFluidStock(name, data) or getLegacyFluidDropStock(name, data) or 0
     else
-      local item = craftable.getItemStack()
+      -- OC's current Craftable API exposes getStack(); older builds used
+      -- getItemStack(). Both return the item stack representation here.
+      local item = safeCall(craftable.getStack or craftable.getItemStack)
       
       if item and item.name then
         if data and data.item_id then
