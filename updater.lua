@@ -8,7 +8,7 @@ local Updater = {}
 function Updater.new()
   local obj = {}
   obj.repository = "Armagedon13/Level-Maintainer"
-  obj.branch = "master"
+  obj.branch = "gtnh-2.9"
   obj.currentVersion = Updater.getCurrentVersion()
   
   setmetatable(obj, {__index = Updater})
@@ -79,6 +79,7 @@ function Updater:downloadFiles()
   -- Files to update - config.lua is NEVER included
   local files = {
     "src/AE2.lua",
+    "src/Maintenance.lua",
     "src/Utility.lua",
     "Maintainer.lua",
     "Pattern.lua",

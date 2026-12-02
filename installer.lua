@@ -2,10 +2,11 @@ local shell = require("shell")
 local filesystem = require("filesystem")
 
 local repo = "https://raw.githubusercontent.com/Armagedon13/Level-Maintainer/"
-local branch = "master"
+local branch = "gtnh-2.9"
 
 local files = {
   "src/AE2.lua",
+  "src/Maintenance.lua",
   "src/Utility.lua", 
   "Maintainer.lua",
   "Pattern.lua",

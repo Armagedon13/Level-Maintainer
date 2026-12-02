@@ -1,6 +1,7 @@
 local component = require("component")
 local sides = require("sides")
 local filesystem = require("filesystem")
+local serialization = require("serialization")
 
 -- Configuration files
 local configPath = "/home/config.lua"
@@ -139,18 +140,6 @@ local function askValue(prompt, default)
     return value
 end
 
-local function serializeTable(tbl) 
-    local str = "{ "
-    for k,v in pairs(tbl) do
-        str = str .. k .. " = \"" .. tostring(v) .. "\", "
-    end
-    if #str > 2 then
-        str = str:sub(1, -3)
-    end
-    str = str .. " }"
-    return str
-end
-
 local function normalizeFluidName(name)
     if not name then return nil end
     return tostring(name)
@@ -239,7 +228,8 @@ local function scanChest(chestSide, existingItems)
                     -- Keep minimal info for fluid
                     items[item_name] = {{fluid_tag = fluid_name}, threshold, batch_size, priority}
                 else
-                    items[item_name] = {{item_id = stack.name, item_meta = stack.damage or 0}, threshold, batch_size, priority}
+                    assert(not stack.hasTag or stack.tag ~= nil, "Enable allowItemStackNBTTags to identify " .. item_name)
+                    items[item_name] = {{item_id = stack.name, item_meta = stack.damage or 0, tag = stack.tag}, threshold, batch_size, priority}
                 end
 
                 addedCount = addedCount + 1
@@ -252,24 +242,8 @@ local function scanChest(chestSide, existingItems)
 end
 
 -- Save to config.lua
-local function serializeItems(tbl)
-    local result = {}
-    local ind = "  "
-    table.insert(result, "{")
-    for k,v in pairs(tbl) do
-        local key = string.format("[\"%s\"]", k)
-        local dataTable = v[1] and serializeTable(v[1]) or "nil"
-        local threshold = (v[2] == nil) and "nil" or tostring(v[2])
-        local batch = tostring(v[3] or 0)
-        local priority = v[4] and string.format('"%s"', tostring(v[4])) or '"high"'
-        table.insert(result, string.format("%s%s = {%s, %s, %s, %s},", 
-            ind, key, dataTable, threshold, batch, priority))
-    end
-    table.insert(result, "}")
-    return table.concat(result, "\n")
-end
-
 local function updateConfigItems(newItems)
+    require("src.AE2").normalize({items = newItems})
     local content = ""
     local f = io.open(configPath, "r")
     if f then
@@ -289,9 +263,25 @@ local function updateConfigItems(newItems)
     local openBraces = 1
     local i = bracePos + 1
     local endPos = nil
+    local quote, longEnd
     while i <= #content do
         local c = content:sub(i,i)
-        if c == "{" then 
+        if quote then
+            if c == "\\" then i = i + 1
+            elseif c == quote then quote = nil end
+        elseif longEnd then
+            if content:sub(i, i + #longEnd - 1) == longEnd then
+                i, longEnd = i + #longEnd - 1, nil
+            end
+        elseif c == '"' or c == "'" then quote = c
+        elseif content:sub(i, i + 1) == "--" then
+            local equals = content:sub(i + 2):match("^%[(=*)%[")
+            if equals then longEnd, i = "]" .. equals .. "]", i + 3 + #equals
+            else i = content:find("\n", i + 2, true) or (#content + 1) end
+        elseif c == "[" then
+            local equals = content:sub(i):match("^%[(=*)%[")
+            if equals then longEnd, i = "]" .. equals .. "]", i + 1 + #equals end
+        elseif c == "{" then
             openBraces = openBraces + 1
         elseif c == "}" then
             openBraces = openBraces - 1
@@ -306,12 +296,26 @@ local function updateConfigItems(newItems)
         error("Could not determine end of cfg[\"items\"] array") 
     end
 
-    local serialized = serializeItems(newItems)
+    -- No pretty-print line limit: truncating this table would lose configured jobs.
+    local serialized = serialization.serialize(newItems, math.huge)
     local updatedContent = content:sub(1, startPos-1) .. "cfg[\"items\"] = " .. serialized .. content:sub(endPos+1)
 
-    local f = io.open(configPath, "w")
-    f:write(updatedContent)
-    f:close()
+    local verify = assert(load(updatedContent, configPath, "t", {}))
+    assert(serialization.serialize(verify().items, math.huge) == serialized, "Config verification failed")
+    local temporary, backup = configPath .. ".new", configPath .. ".bak"
+    local output = assert(io.open(temporary, "w"))
+    assert(output:write(updatedContent))
+    assert(output:flush())
+    local _, closeError = output:close() -- OpenOS close succeeds without returning a value.
+    assert(closeError == nil, closeError)
+    if filesystem.exists(backup) then assert(filesystem.remove(backup)) end
+    assert(filesystem.copy(configPath, backup))
+    assert(filesystem.remove(configPath))
+    local saved, reason = filesystem.rename(temporary, configPath)
+    if not saved then
+        assert(filesystem.copy(backup, configPath))
+        error(reason or "Could not replace config; original restored")
+    end
 end
 
 local function ensureAutorun()

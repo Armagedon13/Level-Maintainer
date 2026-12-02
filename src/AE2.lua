@@ -1,336 +1,173 @@
 local component = require("component")
-local ME = component.me_interface
-local gpu = component.gpu
-
+local computer = require("computer")
 local AE2 = {}
+local craftables = {}
+local nextResolve = 0
 
-local itemCache = {}
-local cacheTimestamp = 0
-local CACHE_DURATION = 600 -- 10 minutes
-
--- Returns a table of CPU statuses: {isBusy=true/false, name=string, craftingLabel=string|nil}
-function AE2.getCpuStatus()
-  local cpus = {}
-  for _, cpu in pairs(ME.getCpus()) do
-    local status = {}
-    status.name = cpu.cpu.name and cpu.cpu.name() or "CPU"
-    status.isBusy = cpu.cpu.isBusy and cpu.cpu.isBusy() or false
-    local final = cpu.cpu.finalOutput and cpu.cpu.finalOutput()
-    status.craftingLabel = final and final.label or nil
-    table.insert(cpus, status)
-  end
-  return cpus
+local function finite(value)
+  return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
-function AE2.printColoredAfterColon(line, color)
-  if type(line) ~= "string" then line = tostring(line) end
-  local before, after = line:match("^(.-):%s*(.+)$")
-  if not before then
-    io.write(line .. "\n")
-    return
-  end
-
-  local old = gpu.getForeground()
-  io.write(before .. ": ")
-  if color then gpu.setForeground(color) end
-  io.write(after .. "\n")
-  gpu.setForeground(old)
+function AE2.key(stack)
+  local kind = stack.type or (stack.damage ~= nil and "item" or "fluid")
+  if kind == "fluid" then return "fluid\0" .. stack.name end
+  return "item\0" .. stack.name .. "\0" .. string.format("%.0f", stack.damage or 0) .. "\0" .. (stack.tag or "")
 end
 
-local function formatNumber(num)
-  if type(num) ~= "number" then return tostring(num) end
-  local str = tostring(num)
-  local parts = {}
-  local len = #str
-  local firstGroup = len % 3
-  if firstGroup == 0 then firstGroup = 3 end
-  table.insert(parts, str:sub(1, firstGroup))
-  local i = firstGroup + 1
-  while i <= len do
-    table.insert(parts, str:sub(i, i + 2))
-    i = i + 3
-  end
-  return table.concat(parts, "_")
+local function identity(stack)
+  if not stack or not stack.name then return nil end
+  -- An unavailable NBT tag cannot safely be treated as an untagged item.
+  if stack.damage ~= nil and stack.hasTag and stack.tag == nil then return nil end
+  return {type = stack.damage ~= nil and "item" or "fluid",
+    name = stack.name, damage = stack.damage, tag = stack.tag}
 end
 
-local function safeCall(fn, ...)
-  -- OpenComputers exposes component callbacks as callable userdata, not Lua
-  -- functions. pcall() supports them; a type(fn) == "function" guard does not.
-  if fn == nil then
-    return nil
-  end
-
-  local ok, result = pcall(fn, ...)
-  if ok then
-    return result
-  end
-
-  return nil
-end
-
--- Helper function to detect if an item is a fluid drop or a native fluid config entry.
-local function isFluidTarget(name, data)
-  if data and (data.fluid_tag or data.fluid_name or data.type == "fluid") then
-    return true
-  end
-
-  local lowerName = tostring(name):lower()
-  return lowerName:find("^drop of ") or lowerName:find("^molten ")
-end
-
--- Helper function to extract fluid registry name from a display name.
-local function extractFluidName(name, data)
-  if data then
-    if data.fluid_tag then return data.fluid_tag end
-    if data.fluid_name then return data.fluid_name end
-    if data.name and data.type == "fluid" then return data.name end
-  end
-
-  local cleaned = tostring(name)
-  cleaned = cleaned:gsub("^[Dd]rop [Oo]f ", "")
-  cleaned = cleaned:lower():gsub("%s+", "."):gsub("_", ".")
-  return cleaned
-end
-
-local function getFluidLabel(name)
-  local label = tostring(name):gsub("^[Dd]rop [Oo]f ", "")
-  return label
-end
-
-local function addUnique(list, value)
-  if value == nil or value == "" then return end
-  for _, existing in ipairs(list) do
-    if existing == value then return end
-  end
-  table.insert(list, value)
-end
-
-local function getCraftableFilters(name, data)
-  local filters = {}
-  if isFluidTarget(name, data) then
-    local label = getFluidLabel(name)
-    -- This path scans the craftables list. Prefer the direct getCraftable()
-    -- lookup above; for legacy label-only entries, try display labels only.
-    addUnique(filters, {label = name})
-    if label ~= name then
-      addUnique(filters, {label = label})
-    end
-  else
-    addUnique(filters, {label = name})
-  end
-  return filters
-end
-
-local function getDirectCraftableForTarget(name, data)
-  if type(ME.getCraftable) ~= "function" then
-    return nil
-  end
-
-  local detail = nil
-  local stackTypes = nil
-
-  if isFluidTarget(name, data) then
-    detail = {
-      name = extractFluidName(name, data),
-      amount = 1,
-      size = 1
-    }
-    stackTypes = {"fluid"}
-  elseif data and data.item_id then
-    detail = {
-      name = data.item_id,
-      damage = tonumber(data.item_meta) or 0,
-      size = 1
-    }
-    stackTypes = {"item"}
-  else
-    return nil
-  end
-
-  for _, stackType in ipairs(stackTypes) do
-    local craftable = safeCall(ME.getCraftable, detail, stackType)
-    if craftable then
-      return craftable
-    end
-  end
-
-  return nil
-end
-
--- Function to get or cache a specific craftable item/fluid.
-local function getCraftableForTarget(name, data)
-  local currentTime = os.time()
-  local cacheKey = name
-  if data and (data.fluid_tag or data.fluid_name or data.item_id) then
-    cacheKey = name .. ":" .. tostring(data.fluid_tag or data.fluid_name or data.item_id)
-  end
-  
-  -- Check if we have a cached version of this specific item and it's still valid
-  local cached = itemCache[cacheKey]
-  if cached ~= nil and currentTime - cacheTimestamp < CACHE_DURATION then
-    if cached == false then
-      return nil
-    end
-    return cached
-  end
-  
-  -- If cache is too old, clear it completely to save memory
-  if currentTime - cacheTimestamp >= CACHE_DURATION then
-    itemCache = {}
-    cacheTimestamp = currentTime
-  end
-
-  local directCraftable = getDirectCraftableForTarget(name, data)
-  if directCraftable then
-    itemCache[cacheKey] = directCraftable
-    return directCraftable
-  end
-  
-  -- Look for this specific item/fluid in craftables. GTNH 2.9 native fluids
-  -- expose fluid fields (name/label) instead of ae2fc:fluid_drop item stacks.
-  for _, filter in ipairs(getCraftableFilters(name, data)) do
-    local craftables = safeCall(ME.getCraftables, filter)
-    if craftables and #craftables >= 1 then
-      itemCache[cacheKey] = craftables[1] -- Cache only this one target
-      return craftables[1]
-    end
-  end
-  
-  itemCache[cacheKey] = false -- Cache negative lookups as well as hits.
-  return nil
-end
-
-local function getNativeFluidStock(name, data)
-  local fluidName = extractFluidName(name, data)
-  local fluidInSystem = safeCall(ME.getFluidInNetwork, {name = fluidName})
-  if not fluidInSystem then
-    fluidInSystem = safeCall(ME.getFluidInNetwork, fluidName)
-  end
-
-  if fluidInSystem then
-    return fluidInSystem.size or fluidInSystem.amount or 0
-  end
-
-  return nil
-end
-
-local function getLegacyFluidDropStock(name, data)
-  local fluidName = extractFluidName(name, data)
-  local fluidTag = '{Fluid:' .. fluidName .. '}'
-  local itemInSystem = safeCall(ME.getItemInNetwork, "ae2fc:fluid_drop", 0, fluidTag)
-  if itemInSystem then
-    return itemInSystem.size or 0
-  end
-
-  return nil
-end
-
--- Returns: success:boolean, message:string
-function AE2.requestItem(name, data, threshold, count)
-  local craftable = getCraftableForTarget(name, data)
-  if not craftable then
-    return false, "is not craftable!"
-  end
-
-  -- Check Thresholds
-  if threshold and threshold > 0 then
-    local currentStock = 0
-    local itemInSystem = nil
-    
-    -- Detect if this is a native fluid or legacy AE2FC fluid drop
-    local isFluid = isFluidTarget(name, data)
-    
-    if isFluid then
-      currentStock = getNativeFluidStock(name, data) or getLegacyFluidDropStock(name, data) or 0
+function AE2.normalize(cfg)
+  assert(type(cfg.items) == "table", "config.items must be a table")
+  local entries, seen = {}, {}
+  for label, value in pairs(cfg.items) do
+    assert(type(label) == "string" and label ~= "" and type(value) == "table", "Invalid config entry")
+    local data, threshold, batch, priority
+    if type(value[1]) == "table" then
+      data, threshold, batch, priority = value[1], value[2], value[3], value[4]
+    else threshold, batch, priority = value[1], value[2], value[3] end
+    assert(threshold == nil or (finite(threshold) and threshold >= 0), label .. ": invalid threshold")
+    assert(finite(batch) and batch > 0 and batch % 1 == 0 and batch <= 9007199254740991,
+      label .. ": batch must be a positive, exactly representable integer")
+    priority = priority or "high"
+    assert(priority == "high" or priority == "low", label .. ": invalid priority")
+    local id, kind
+    if data and (data.fluid_tag or data.fluid_name or data.type == "fluid") then
+      kind = "fluid"
+      local name = data.fluid_tag or data.fluid_name or data.name
+      if name then id = {type = kind, name = name} end
+    elseif data and data.item_id then
+      kind = "item"
+      local damage = data.item_meta == nil and 0 or tonumber(data.item_meta)
+      assert(finite(damage) and damage >= 0 and damage % 1 == 0, label .. ": invalid metadata")
+      assert(data.tag == nil or type(data.tag) == "string", label .. ": invalid NBT bytes")
+      id = {type = kind, name = data.item_id, damage = damage, tag = data.tag}
     else
-      -- OC's current Craftable API exposes getStack(); older builds used
-      -- getItemStack(). Both return the item stack representation here.
-      local item = safeCall(craftable.getStack or craftable.getItemStack)
-      
-      if item and item.name then
-        if data and data.item_id then
-          local itemName = data.item_id
-          local itemDamage = tonumber(data.item_meta) or 0
-          itemInSystem = ME.getItemInNetwork(itemName, itemDamage)
-        else
-          local damage = tonumber(item.damage) or 0
-          
-          if item.tag then
-            itemInSystem = ME.getItemInNetwork(item.name, damage, item.tag)
-          end
-          
-          if itemInSystem == nil then
-            itemInSystem = ME.getItemInNetwork(item.name, damage)
+      kind = label:lower():match("^drop of ") or label:lower():match("^molten ")
+      kind = kind and "fluid" or "item"
+    end
+    local entry = {label = label, id = id, kind = kind, threshold = threshold,
+      batch = batch, priority = priority, retryAt = 0}
+    if id then
+      assert(type(id.name) == "string" and id.name ~= "", label .. ": invalid registry name")
+      entry.key = AE2.key(id)
+      assert(not seen[entry.key], label .. ": duplicate identity (" .. tostring(seen[entry.key]) .. ")")
+      seen[entry.key] = label
+    end
+    entries[#entries + 1] = entry
+  end
+  table.sort(entries, function(a, b)
+    if a.priority ~= b.priority then return a.priority == "high" end
+    return a.label < b.label
+  end)
+  return entries
+end
+
+-- Only label-only entries need a shared scan. Storage lists include craftable
+-- stacks, avoiding one getStack() server callback for every recipe in the network.
+function AE2.resolve(entries, now)
+  local needed = {}
+  for _, entry in ipairs(entries) do
+    if not entry.id then needed[entry.kind] = true end
+  end
+  if not next(needed) or now < nextResolve then return end
+  for _, kind in ipairs({"item", "fluid"}) do
+    if needed[kind] then
+      local me = component.me_interface
+      local stacks, reason
+      if kind == "item" then stacks, reason = me.getItemsInNetwork()
+      else stacks, reason = me.getFluidsInNetwork() end
+      assert(type(stacks) == "table" and reason == nil, reason or "Could not resolve " .. kind .. " labels")
+      local labels = {}
+      for _, stack in pairs(stacks) do
+        if stack.isCraftable and stack.label then
+          local id = identity(stack)
+          if id and id.type == kind then
+            local previous = labels[stack.label]
+            if previous == nil then labels[stack.label] = id
+            elseif previous == false or AE2.key(previous) ~= AE2.key(id) then labels[stack.label] = false end
           end
         end
-        
-        if itemInSystem then
-          currentStock = itemInSystem.size or 0
+      end
+      for _, entry in ipairs(entries) do
+        if not entry.id and entry.kind == kind then
+          local label = kind == "fluid" and entry.label:gsub("^[Dd]rop [Oo]f ", "") or entry.label
+          local id = labels[label]
+          if id then entry.id, entry.key = id, AE2.key(id) end
+          entry.resolveError = id == false and "ambiguous label; configure its registry identity"
+            or "no identifiable crafting pattern; retrying in 60 seconds"
         end
       end
     end
-
-    -- Check if threshold is met
-    if currentStock >= threshold then
-      local currentFmt = formatNumber(currentStock)
-      local thresholdFmt = formatNumber(threshold)
-      return false, "The amount (" .. currentFmt .. ") >= threshold (" .. thresholdFmt .. ")! Aborting request."
-    end
   end
+  nextResolve = now + 60
+end
 
-  -- Execute Crafting Request
-  if craftable then
-    local craft = craftable.request(count)
-    
-    local timeout = 5 
-    while craft.isComputing() and timeout > 0 do 
-        os.sleep(0.1) 
-        timeout = timeout - 1
-    end
+function AE2.getStock(entry)
+  local me, id = component.me_interface, entry.id
+  local stack, reason
+  if id.type == "fluid" then stack, reason = me.getFluidInNetwork(id.name)
+  else stack, reason = me.getItemInNetwork(id) end
+  assert(reason == nil, tostring(reason))
+  if stack == nil then return 0 end
+  local amount = id.type == "fluid" and (stack.size or stack.amount) or stack.size
+  assert(finite(amount) and amount >= 0, "Invalid stock response for " .. entry.label)
+  return amount
+end
 
-    if craft.hasFailed() then
-      return false, "Failed to request " .. formatNumber(count)
+-- Returns a tracking handle immediately. Computing is not a successful submission.
+function AE2.requestItem(entry)
+  local me, now = component.me_interface, computer.uptime()
+  assert(me.getCraftable ~= nil, "GTNH 2.9 getCraftable API is required")
+  local cached = craftables[entry.key]
+  if cached and cached.address ~= me.address then cached = nil end
+  if not cached or (not cached.handle and now >= cached.retryAt) then
+    local handle, reason = me.getCraftable(entry.id, entry.id.type)
+    assert(reason == nil, tostring(reason))
+    cached = {handle = handle or false, retryAt = now + 60, address = me.address}
+    craftables[entry.key] = cached
+  end
+  if not cached.handle then return nil, "is not craftable" end
+  local ok, job, reason = pcall(cached.handle.request, entry.batch)
+  if not ok or job == nil then
+    craftables[entry.key] = nil
+    if not ok then error(job, 0) end
+    return nil, reason or "no job handle returned"
+  end
+  return job
+end
+
+function AE2.forget(entry)
+  local cached = craftables[entry.key]
+  if cached and cached.handle then craftables[entry.key] = nil end
+end
+
+function AE2.getCpuAndCraftingStatus(entries)
+  local configured, outputs = {}, {}
+  for _, entry in ipairs(entries) do
+    if entry.key then configured[entry.key] = true end
+  end
+  local free, allowLow, unknown = 0, true, false
+  local cpus, reason = component.me_interface.getCpus()
+  assert(type(cpus) == "table", reason or "Could not query CPUs")
+  for _, cpu in pairs(cpus) do
+    assert(type(cpu.busy) == "boolean", "CPU response has no busy flag")
+    if not cpu.busy then free = free + 1
     else
-      return true, "Requested " .. formatNumber(count)
+      local output = identity(cpu.cpu.finalOutput())
+      if output then
+        local key = AE2.key(output)
+        outputs[key] = true
+        if not configured[key] then allowLow = false end
+      else allowLow, unknown = false, true end
     end
   end
-
-  return false, "is not craftable!"
-end
-
-function AE2.getCpuAndCraftingStatus()
-  local cpus = {}
-  local items = {}
-  for _, cpu in pairs(ME.getCpus()) do
-    local status = {}
-    status.name = cpu.cpu.name and cpu.cpu.name() or "CPU"
-    status.isBusy = cpu.cpu.isBusy and cpu.cpu.isBusy() or false
-    local final = cpu.cpu.finalOutput and cpu.cpu.finalOutput()
-    status.craftingLabel = final and final.label or nil
-    table.insert(cpus, status)
-
-    if final then
-      if final.label then
-        items[final.label] = true
-        items["drop of " .. final.label] = true
-      end
-      if final.name then
-        items[final.name] = true
-      end
-    end
-  end
-  return cpus, items
-end
-
-function AE2.checkIfCrafting()
-  local _, items = AE2.getCpuAndCraftingStatus()
-  return items
-end
-
--- Function to manually clear the cache if needed
-function AE2.clearCache()
-  itemCache = {}
-  cacheTimestamp = 0
+  return {free = free, outputs = outputs, allowLow = allowLow, unknown = unknown}
 end
 
 return AE2
