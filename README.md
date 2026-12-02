@@ -23,11 +23,10 @@ Automatically maintain item and native fluid levels in your Applied Energistics 
 - Network errors never count as empty stock. An inaccessible configured filter chest suspends new requests until it can be read again; existing jobs continue.
 - Messages print on state changes instead of clearing the screen every pass. Q remains available while calculations are pending. No item/fluid event subscriptions are enabled.
 
-Do not restart the program while it reports a pending calculation: OpenComputers cannot enumerate calculations that have not yet reached a CPU. After a restart, accepted jobs can be recognized through the CPUs' Crafting Monitors; pending calculations cannot be recovered from that snapshot.
-
 ## Requirements
 
 ### Hardware
+
 - **ME Interface** connected to an **Adapter**
 - **Crafting Monitors** on your ME CPUs
 - **Internet Card** (for auto-updates)
@@ -40,11 +39,13 @@ A Dual Interface is not required by OpenComputers.
 ## Installation
 
 Download and run the installer:
+
 ```bash
-wget https://raw.githubusercontent.com/Armagedon13/Level-Maintainer/gtnh-2.9/installer.lua && installer
+wget https://raw.githubusercontent.com/Armagedon13/Level-Maintainer/master/installer.lua && installer
 ```
 
 The installer will:
+
 - Download all necessary files
 - Create required directories
 - Preserve your existing `config.lua` if present
@@ -53,11 +54,13 @@ The installer will:
 ## Usage
 
 ### Starting the Maintainer
+
 ```bash
 Maintainer
 ```
 
 This will:
+
 1. Check for updates (silent mode)
 2. Start monitoring configured items
 3. Auto-craft items when below threshold
@@ -65,6 +68,7 @@ This will:
 **Press Q** to exit the Maintainer.
 
 ### Adding Items with Pattern
+
 ```bash
 Pattern
 ```
@@ -84,12 +88,14 @@ The Pattern tool helps you add items without manually editing the config:
 `Pattern` can scan items and legacy fluid drops or packets. Native GTNH 2.9
 fluids are not item stacks, so add new native fluid entries manually with a
 `fluid_tag`.
+im gonna change this in a future update.
 
 ## Configuration
 
 Edit `config.lua` to customize the maintainer behavior:
 
 ### Basic Format
+
 ```lua
 cfg["items"] = {
   ["Item Name"] = {threshold, batch_size}
@@ -97,14 +103,15 @@ cfg["items"] = {
 ```
 
 ### Examples
+
 ```lua
 cfg["items"] = {
   -- With threshold - crafts when stock falls below 128
   ["Iron Ingot"] = {{item_id = "minecraft:iron_ingot", item_meta = 0}, 128, 64},
-  
+
   -- Without threshold - always crafts (better performance!)
   ["Osmium Dust"] = {{item_id = "gregtech:gt.metaitem.01", item_meta = 2083}, nil, 64},
-  
+
   -- GTNH 2.9 native fluids use fluid amounts directly
   ["Molten SpaceTime"] = {{fluid_tag = "molten.spacetime"}, 1000, 1000},
   ["Water"] = {{fluid_tag = "water"}, nil, 1000},
@@ -132,18 +139,23 @@ values before upgrading: the maintainer does not infer or convert their units.
 ### Settings
 
 #### Sleep Interval
+
 Time between craft checks in seconds:
+
 ```lua
 cfg["sleep"] = 10  -- Check every 10 seconds
 ```
 
 #### Timezone
+
 Set your local timezone offset in hours for accurate timestamps:
+
 ```lua
-cfg["timezone"] = 0  
+cfg["timezone"] = 0
 ```
 
 **Common timezones:**
+
 - `-3` - Argentina, Brazil, Chile
 - `-5` - USA East Coast (EST)
 - `-4` - USA East Coast (EDT - Daylight Saving)
@@ -170,6 +182,7 @@ The maintainer automatically checks for updates when started:
 - **Config preservation** - Your `config.lua` is NEVER modified during updates
 
 ### Manual Update Check
+
 ```bash
 updater
 ```
@@ -197,10 +210,12 @@ and make a backup before restoring a different config.
 ## Troubleshooting
 
 ### "Inventory Controller not found"
+
 - Ensure the Inventory Controller Upgrade is installed in the Adapter
 - The Adapter must be adjacent to the chest
 
 ### "is not craftable"
+
 - Item doesn't have a crafting pattern in AE2
 - Pattern is disabled or blocked
 - Check your AE2 crafting patterns
@@ -208,16 +223,19 @@ and make a backup before restoring a different config.
 - Native fluid labels no longer use the `drop of ...` prefix
 
 ### "Failed to request"
+
 - Missing ingredients in AE2 network
 - All CPUs are busy
 - Pattern configuration issue
 
 ### Items not being crafted
+
 - Verify item is in `config.lua`
 - Check threshold isn't already met
 - Ensure CPUs have Crafting Monitors installed
 
 ### Wrong timezone
+
 - Edit `cfg["timezone"]` in `config.lua`
 - Use negative numbers for western timezones
 - Restart Maintainer after changing
@@ -229,11 +247,13 @@ and make a backup before restoring a different config.
 The maintainer supports both old and new config formats:
 
 **New simplified format** (recommended):
+
 ```lua
 ["Item Name"] = {threshold, batch_size}
 ```
 
 **Old format** (still supported):
+
 ```lua
 ["Item Name"] = {{item_id = "mod:item", item_meta = 0}, threshold, batch_size}
 ["Fluid Name"] = {{fluid_tag = "molten.metal"}, threshold, batch_size}
@@ -261,7 +281,7 @@ See [in-game validation](tests/IN_GAME.md) for the outstanding performance and c
 
 ## Credits
 
-Original concept by difayal, Echoloquate and  Niels1006
+Original concept by difayal, Echoloquate and Niels1006
 Optimizations and improvements by Armagedon13  
 Based on the Level Maintainer system for Applied Energistics 2
 
